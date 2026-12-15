@@ -6,6 +6,12 @@ Turn your Android phone into a crisp, low-latency Linux webcam over **USB (ADB)*
 
 ---
 
+## Why This Exists 🤷
+
+Getting existing phone-as-webcam apps (like **Iriun Webcam**) working cleanly on Linux was a pain: closed-source blobs, awkward packaging/distro quirks, and paywalls/watermarks in similar tools. AWB was built as a clean, open-source, Linux-first replacement that just compiles, runs as a single Rust binary + lightweight Kotlin app, and plays nice with both modern **PipeWire** and **`v4l2loopback`**.
+
+---
+
 ## What's Inside the Box ✨
 
 - **Two Ways to Connect (no shady cloud servers)**:
@@ -17,6 +23,25 @@ Turn your Android phone into a crisp, low-latency Linux webcam over **USB (ADB)*
   - **`v4l2loopback` (`--backend v4l2` or `both`)**: Writes YUYV to `/dev/videoN` for Electron/Discord and anything still living in 2012.
 - **Remote + On-Phone Controls**: Switch lenses (ultrawide gang), zoom, torch, EV exposure, manual focus, resolution/FPS/bitrate, pause, and host-side rotation/mirroring.
 - **OLED Dim Mode & Foreground Service**: Black out the screen so your battery survives a 4-hour voice call.
+
+---
+
+## How It Compares (Pros & Cons) ⚖️
+
+Compared to **Iriun Webcam**, **DroidCam**, and **`scrcpy --video-source=camera`**:
+
+### Pros
+- **Open source & zero BS**: No closed-source binaries, no watermarks, no paywalled 1080p.
+- **PipeWire + `v4l2loopback`**: Native PipeWire `Video/Source` out of the box, plus `v4l2loopback` with automatic aspect-ratio scaling if Discord already locked `/dev/videoN` at a different size.
+- **Wi-Fi without ADB**: Direct TCP + mDNS + 6-digit PIN/QR pairing (unlike `scrcpy`, which needs Wireless ADB re-paired after phone reboots).
+- **Live controls without restarting**: Switch lenses, zoom, torch, EV, manual focus, resolution/FPS/bitrate from the Linux CLI or the phone's Settings tab mid-call, plus OLED dim mode.
+- **Older Android friendly**: Runs on Android 8.0+ (API 26), whereas `scrcpy` camera mode requires Android 12+.
+
+### Cons / Current Limitations
+- **Requires installing an APK**: Unlike `scrcpy` (which pushes its server on the fly over ADB), you install the AWB app once.
+- **Video-only for now**: No phone microphone bridge yet (Iriun, DroidCam, and `scrcpy` support audio).
+- **CLI-first on Linux**: No desktop GUI/tray app yet (everything runs via `awb` CLI + JSON-RPC Unix socket).
+- **Discord still needs `v4l2loopback`**: Electron on Linux ignores PipeWire `Video/Source` cameras by default, so you still need `v4l2loopback` for Discord specifically.
 
 ---
 
