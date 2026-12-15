@@ -1,0 +1,14 @@
+# Systemd user unit so AWB quietly vibes in the background on login
+[Unit]
+Description=Android Webcam Bridge Daemon (PipeWire Virtual Camera)
+After=pipewire.service pipewire-pulse.service
+Wants=pipewire.service
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/awb daemon --backend pipewire --auto
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

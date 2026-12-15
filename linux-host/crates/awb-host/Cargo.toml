@@ -1,0 +1,23 @@
+[package]
+name = "awb-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "awb"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+awb-protocol = { path = "../awb-protocol" }
+clap = { version = "4", features = ["derive"] }
+libc = "0.2"
+mdns-sd = "0.13"
+openh264 = "0.9"
+pipewire = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

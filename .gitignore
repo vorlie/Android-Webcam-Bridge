@@ -1,0 +1,24 @@
+# Rust / Cargo
+/linux-host/target/
+**/*.rs.bk
+
+# Android / Gradle
+android-app/.gradle/
+android-app/local.properties
+android-app/build/
+android-app/app/build/
+android-app/.idea/
+android-app/.cxx/
+*.iml
+*.apk
+*.aab
+*.dex
+*.class
+captures/
+
+# Editors / OS / Runtime
+.vscode/
+.DS_Store
+*.swp
+*~
+*.sock
