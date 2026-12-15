@@ -106,6 +106,11 @@ pub struct ControlParams {
     pub command: ControlCommand,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IdleImageParams {
+    pub path: Option<String>,
+}
+
 pub async fn rpc_call(method: &str, params: Value) -> Result<Value> {
     let path = socket_path();
     let stream = UnixStream::connect(&path).await.with_context(|| {

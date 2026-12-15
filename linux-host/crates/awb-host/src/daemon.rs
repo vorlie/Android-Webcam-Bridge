@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, Context, Result};
 use awb_protocol::{
     compute_auth_tag, read_packet_async, write_packet_async, AuthMsg, CapabilitiesMsg,
-    ControlCommand, ControlRequest, ControlResponse, HeartbeatMsg, HelloMsg, MirrorMode, MsgType,
-    Packet, VideoConfigMsg, FLAG_CODEC_CONFIG,
+    ControlCommand, ControlRequest, ControlResponse, HeartbeatMsg, HelloMsg, IdleSceneConfig,
+    MirrorMode, MsgType, Packet, VideoConfigMsg, FLAG_CODEC_CONFIG,
 };
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -16,7 +16,10 @@ use tokio::net::{TcpStream, UnixListener, UnixStream};
 use tokio::sync::{mpsc, oneshot};
 use tracing::{debug, error, info, warn};
 
-use crate::ipc::{socket_path, ConnectParams, ControlParams, DaemonStatus, RpcRequest, RpcResponse};
+use crate::ipc::{
+    socket_path, ConnectParams, ControlParams, DaemonStatus, IdleImageParams, RpcRequest,
+    RpcResponse,
+};
 use crate::sink::pipewire::PipeWireSink;
 use crate::sink::v4l2::V4l2Sink;
 use crate::sink::{BackendKind, MultiSink, VideoSink};
@@ -25,6 +28,9 @@ use crate::transport::usb::{
 };
 use crate::transport::wifi::{connect_wifi, discover_wifi_devices};
 use crate::video::decoder::{DecodeOutcome, H264Decoder};
+use crate::video::idle::{
+    compile_idle_scene, load_saved_scene, save_scene, CompiledIdleScene,
+};
 use crate::video::process::{transform_i420, TestPatternGenerator};
 use crate::video::{I420Frame, Rotation};
 
@@ -47,6 +53,7 @@ pub struct DaemonConfig {
     pub initial_target: InitialTarget,
     pub pin: Option<String>,
     pub auto_launch: bool,
+    pub idle_image: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -67,13 +74,68 @@ struct SharedState {
     temp_c: Option<f32>,
     dropped_frames: u64,
     capabilities: Option<CapabilitiesMsg>,
+    idle_scene_cfg: IdleSceneConfig,
+    compiled_idle: Option<Arc<CompiledIdleScene>>,
 }
 
 enum DaemonCmd {
     Connect(ConnectParams, oneshot::Sender<Result<()>>),
     Disconnect(oneshot::Sender<Result<()>>),
     Control(ControlCommand, oneshot::Sender<Result<()>>),
+    SetIdleScene(IdleSceneConfig, oneshot::Sender<Result<()>>),
+    SetIdleImage(Option<PathBuf>, oneshot::Sender<Result<()>>),
     Shutdown,
+}
+
+fn load_initial_idle_scene(
+    explicit: Option<&std::path::Path>,
+    width: u32,
+    height: u32,
+) -> Result<(IdleSceneConfig, Option<Arc<CompiledIdleScene>>)> {
+    let mut cfg = load_saved_scene().unwrap_or_default();
+
+    if let Some(path) = explicit {
+        cfg.enabled = true;
+        cfg.media_path = Some(path.to_string_lossy().into_owned());
+    } else if !cfg.enabled && cfg.media_path.is_none() {
+        let config_dir = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
+        if let Some(dir) = config_dir {
+            let awb_dir = dir.join("awb");
+            for ext in ["png", "jpg", "jpeg", "webp", "bmp", "gif"] {
+                let candidate = awb_dir.join(format!("idle.{ext}"));
+                if candidate.is_file() {
+                    cfg.enabled = true;
+                    cfg.media_path = Some(candidate.to_string_lossy().into_owned());
+                    break;
+                }
+            }
+        }
+    }
+
+    if cfg.enabled {
+        match compile_idle_scene(&cfg, width, height) {
+            Ok(compiled) => {
+                info!(
+                    frames = compiled.frames.len(),
+                    width = compiled.width,
+                    height = compiled.height,
+                    "loaded custom idle scene"
+                );
+                return Ok((cfg, Some(Arc::new(compiled))));
+            }
+            Err(e) => {
+                if explicit.is_some() {
+                    return Err(e);
+                }
+                warn!(error = %e, "failed to compile saved idle scene, falling back to color bars");
+                cfg.enabled = false;
+            }
+        }
+    }
+
+    Ok((cfg, None))
 }
 
 pub async fn run_daemon(cfg: DaemonConfig) -> Result<()> {
@@ -91,6 +153,8 @@ pub async fn run_daemon(cfg: DaemonConfig) -> Result<()> {
         }
     }
     let mut multi_sink = MultiSink::new(sinks);
+    let (initial_cfg, initial_compiled) =
+        load_initial_idle_scene(cfg.idle_image.as_deref(), cfg.width, cfg.height)?;
 
     let state = Arc::new(Mutex::new(SharedState {
         connected: false,
@@ -109,6 +173,8 @@ pub async fn run_daemon(cfg: DaemonConfig) -> Result<()> {
         temp_c: None,
         dropped_frames: 0,
         capabilities: None,
+        idle_scene_cfg: initial_cfg,
+        compiled_idle: initial_compiled,
     }));
 
     // Bounded 2-frame channel: drop stale frames instead of building up a 5-second Discord delay
@@ -154,6 +220,8 @@ pub async fn run_daemon(cfg: DaemonConfig) -> Result<()> {
         let mut gen = TestPatternGenerator::new();
         let interval = Duration::from_micros((1_000_000 / sink_fps) as u64);
         let mut last_frame_at = Instant::now() - Duration::from_secs(10);
+        let mut idle_idx: usize = 0;
+        let mut next_idle_delay = Duration::from_millis(250);
 
         loop {
             if test_pattern {
@@ -178,14 +246,42 @@ pub async fn run_daemon(cfg: DaemonConfig) -> Result<()> {
                     last_frame_at = Instant::now();
                 }
                 Err(mpsc::error::TryRecvError::Empty) => {
-                    if last_frame_at.elapsed() >= Duration::from_millis(250) {
-                        let (connected, w, h) = {
+                    if last_frame_at.elapsed() >= next_idle_delay {
+                        let (connected, paused, w, h, scene_cfg, compiled) = {
                             let s = sink_state.lock().unwrap();
-                            (s.connected, s.width, s.height)
+                            (
+                                s.connected,
+                                s.paused,
+                                s.width,
+                                s.height,
+                                s.idle_scene_cfg.clone(),
+                                s.compiled_idle.clone(),
+                            )
                         };
-                        if !connected {
-                            let idle = gen.next_frame(w, h, false);
-                            let _ = multi_sink.push_frame(&idle);
+                        let show_idle = !connected || (paused && scene_cfg.show_when_paused);
+                        if show_idle {
+                            if let Some(scene) = compiled {
+                                if scene.width != w || scene.height != h {
+                                    if let Ok(recompiled) = compile_idle_scene(&scene_cfg, w, h) {
+                                        let arc = Arc::new(recompiled);
+                                        sink_state.lock().unwrap().compiled_idle = Some(Arc::clone(&arc));
+                                        let f = &arc.frames[0];
+                                        let _ = multi_sink.push_frame(&f.i420);
+                                        next_idle_delay = f.delay;
+                                        idle_idx = 1 % arc.frames.len();
+                                    }
+                                } else if !scene.frames.is_empty() {
+                                    let idx = idle_idx % scene.frames.len();
+                                    let f = &scene.frames[idx];
+                                    let _ = multi_sink.push_frame(&f.i420);
+                                    next_idle_delay = f.delay;
+                                    idle_idx = (idx + 1) % scene.frames.len();
+                                }
+                            } else if !connected {
+                                let idle = gen.next_frame(w, h, false);
+                                let _ = multi_sink.push_frame(&idle);
+                                next_idle_delay = Duration::from_millis(250);
+                            }
                             last_frame_at = Instant::now();
                         }
                     }
@@ -274,6 +370,68 @@ pub async fn run_daemon(cfg: DaemonConfig) -> Result<()> {
             }
             Some(cmd) = cmd_rx.recv() => {
                 match cmd {
+                    DaemonCmd::SetIdleScene(new_cfg, reply) => {
+                        let (w, h) = {
+                            let s = state.lock().unwrap();
+                            (s.width, s.height)
+                        };
+                        let res = if new_cfg.enabled {
+                            match compile_idle_scene(&new_cfg, w, h) {
+                                Ok(compiled) => {
+                                    info!(frames = compiled.frames.len(), "updated custom idle scene");
+                                    let _ = save_scene(&new_cfg);
+                                    let mut s = state.lock().unwrap();
+                                    s.idle_scene_cfg = new_cfg;
+                                    s.compiled_idle = Some(Arc::new(compiled));
+                                    Ok(())
+                                }
+                                Err(e) => Err(e),
+                            }
+                        } else {
+                            info!("disabled custom idle scene (using default color bars)");
+                            let _ = save_scene(&new_cfg);
+                            let mut s = state.lock().unwrap();
+                            s.idle_scene_cfg = new_cfg;
+                            s.compiled_idle = None;
+                            Ok(())
+                        };
+                        let _ = reply.send(res);
+                    }
+                    DaemonCmd::SetIdleImage(path_opt, reply) => {
+                        let (w, h, mut new_cfg) = {
+                            let s = state.lock().unwrap();
+                            (s.width, s.height, s.idle_scene_cfg.clone())
+                        };
+                        match path_opt {
+                            Some(path) => {
+                                new_cfg.enabled = true;
+                                new_cfg.media_path = Some(path.to_string_lossy().into_owned());
+                                match compile_idle_scene(&new_cfg, w, h) {
+                                    Ok(compiled) => {
+                                        info!(path = %path.display(), frames = compiled.frames.len(), "updated idle image");
+                                        let _ = save_scene(&new_cfg);
+                                        let mut s = state.lock().unwrap();
+                                        s.idle_scene_cfg = new_cfg;
+                                        s.compiled_idle = Some(Arc::new(compiled));
+                                        let _ = reply.send(Ok(()));
+                                    }
+                                    Err(e) => {
+                                        let _ = reply.send(Err(e));
+                                    }
+                                }
+                            }
+                            None => {
+                                info!("cleared custom idle scene (using default color bars)");
+                                new_cfg.enabled = false;
+                                new_cfg.media_path = None;
+                                let _ = save_scene(&new_cfg);
+                                let mut s = state.lock().unwrap();
+                                s.idle_scene_cfg = new_cfg;
+                                s.compiled_idle = None;
+                                let _ = reply.send(Ok(()));
+                            }
+                        }
+                    }
                     DaemonCmd::Shutdown => {
                         info!("received shutdown RPC");
                         break;
@@ -707,6 +865,36 @@ async fn handle_ipc_client(
                 }
                 Err(e) => RpcResponse::err(req.id, -32602, format!("invalid params: {e}")),
             },
+            "get_idle_scene" => {
+                let cfg = state.lock().unwrap().idle_scene_cfg.clone();
+                RpcResponse::ok(req.id, serde_json::to_value(cfg)?)
+            }
+            "set_idle_scene" => match serde_json::from_value::<IdleSceneConfig>(req.params) {
+                Ok(cfg) => {
+                    let (tx, rx) = oneshot::channel();
+                    let _ = cmd_tx.send(DaemonCmd::SetIdleScene(cfg, tx)).await;
+                    match rx.await {
+                        Ok(Ok(())) => RpcResponse::ok(req.id, json!({ "ok": true })),
+                        Ok(Err(e)) => RpcResponse::err(req.id, -32000, e.to_string()),
+                        Err(_) => RpcResponse::err(req.id, -32000, "set_idle_scene cancelled"),
+                    }
+                }
+                Err(e) => RpcResponse::err(req.id, -32602, format!("invalid params: {e}")),
+            },
+            "set_idle_image" => match serde_json::from_value::<IdleImageParams>(req.params) {
+                Ok(params) => {
+                    let (tx, rx) = oneshot::channel();
+                    let _ = cmd_tx
+                        .send(DaemonCmd::SetIdleImage(params.path.map(PathBuf::from), tx))
+                        .await;
+                    match rx.await {
+                        Ok(Ok(())) => RpcResponse::ok(req.id, json!({ "ok": true })),
+                        Ok(Err(e)) => RpcResponse::err(req.id, -32000, e.to_string()),
+                        Err(_) => RpcResponse::err(req.id, -32000, "set_idle_image cancelled"),
+                    }
+                }
+                Err(e) => RpcResponse::err(req.id, -32602, format!("invalid params: {e}")),
+            },
             "shutdown" => {
                 let _ = cmd_tx.send(DaemonCmd::Shutdown).await;
                 RpcResponse::ok(req.id, json!({ "ok": true }))
@@ -843,6 +1031,8 @@ mod tests {
             temp_c: None,
             dropped_frames: 0,
             capabilities: None,
+            idle_scene_cfg: IdleSceneConfig::default(),
+            compiled_idle: None,
         }));
         let (frame_tx, _frame_rx) = mpsc::channel(2);
         let (ctrl_tx, ctrl_rx) = mpsc::channel(4);

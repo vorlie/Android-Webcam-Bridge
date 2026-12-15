@@ -4,6 +4,8 @@
 
 Turn your Android phone into a crisp, low-latency Linux webcam over **USB (ADB)** or **Wi-Fi (mDNS + PIN auth)**. Feeds directly into **PipeWire** (`Video/Source`) out of the box, plus an optional **`v4l2loopback`** (`/dev/videoN`) backend so Discord and legacy apps actually admit your camera exists.
 
+![Android Webcam Bridge GUI - Idle Studio](docs/images/gui-idle.png)
+
 ---
 
 ## Why This Exists 🤷
@@ -14,14 +16,16 @@ Getting existing phone-as-webcam apps (like **Iriun Webcam**) working cleanly on
 
 ## What's Inside the Box ✨
 
+- **Native Linux Desktop GUI (`awb-gui`)**: Built with GTK4 + Libadwaita so it automatically matches your distro's Dark/Light theme and system Accent Color, with tabs for **Connect**, **Camera**, and **Idle Studio**.
+- **Animated Idle Studio**: Replace the default color bars with an animated GIF (or static image), solid or gradient background, and custom text overlay whenever disconnected or paused.
 - **Two Ways to Connect (no shady cloud servers)**:
   - **USB (ADB)**: Plug in, run `awb daemon --usb`, and it auto-forwards port `4747`, launches the app, and skips the PIN because `127.0.0.1` is home.
   - **Wi-Fi (mDNS)**: Broadcasts `_awb._tcp.local.` on your LAN with a QR code & 6-digit PIN (HMAC-SHA256) so your roommates can't hijack your camera feed.
 - **Actually Fast Video**: Hardware `MediaCodec` H.264 on Android -> drop-oldest TCP queue (no 10-second bufferbloat!) -> in-process `openh264` SIMD decoder on Linux.
 - **Dual Virtual Camera Sinks**:
   - **PipeWire (`--backend pipewire`, default)**: Native `Video/Source` node (`Android Webcam Bridge`), zero kernel modules needed for Firefox, OBS, and modern apps.
-  - **`v4l2loopback` (`--backend v4l2` or `both`)**: Writes YUYV to `/dev/videoN` for Electron/Discord and anything still living in 2012.
-- **Remote + On-Phone Controls**: Switch lenses (ultrawide gang), zoom, torch, EV exposure, manual focus, resolution/FPS/bitrate, pause, and host-side rotation/mirroring.
+  - **`v4l2loopback` (`--backend v4l2` or `both`)**: Writes YUYV to `/dev/videoN` for Electron/Discord and anything still living in 2012 (with automatic aspect-ratio scaling if Discord locks `/dev/videoN`).
+- **Remote CLI + On-Phone Settings**: Switch lenses (ultrawide gang), zoom, torch, EV exposure, manual focus, resolution/FPS/bitrate, pause, and host-side rotation/mirroring from either `awb cam` or the phone's persistent Settings tab.
 - **OLED Dim Mode & Foreground Service**: Black out the screen so your battery survives a 4-hour voice call.
 
 ---
@@ -40,20 +44,31 @@ Compared to **Iriun Webcam**, **DroidCam**, and **`scrcpy --video-source=camera`
 ### Cons / Current Limitations
 - **Requires installing an APK**: Unlike `scrcpy` (which pushes its server on the fly over ADB), you install the AWB app once.
 - **Video-only for now**: No phone microphone bridge yet (Iriun, DroidCam, and `scrcpy` support audio).
-- **CLI-first on Linux**: No desktop GUI/tray app yet (everything runs via `awb` CLI + JSON-RPC Unix socket).
 - **Discord still needs `v4l2loopback`**: Electron on Linux ignores PipeWire `Video/Source` cameras by default, so you still need `v4l2loopback` for Discord specifically.
 
 ---
 
 ## Building From Source 🛠️
 
-### 1. Linux Host (`awb`)
+### 1. Linux Host (`awb` CLI + `awb-gui` GTK4/Libadwaita App)
 
 ```bash
 cd linux-host
 cargo build --release
-# Optional: drop it into your PATH
+# User-local install:
 install -Dm755 target/release/awb ~/.local/bin/awb
+install -Dm755 target/release/awb-gui ~/.local/bin/awb-gui
+install -Dm644 contrib/awb-gui.desktop ~/.local/share/applications/awb-gui.desktop
+
+# Or system-wide install:
+sudo install -Dm755 target/release/awb /usr/local/bin/awb
+sudo install -Dm755 target/release/awb-gui /usr/local/bin/awb-gui
+sudo install -Dm644 contrib/awb-gui.desktop /usr/share/applications/awb-gui.desktop
+```
+
+Launch the desktop GUI (automatically follows your system dark/light theme and accent color):
+```bash
+awb-gui
 ```
 
 Run the test suite to make sure nothing's on fire:
@@ -99,10 +114,19 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
    awb disconnect
    ```
 
-### Offline Test Pattern (sanity-check PipeWire without a phone)
+### Offline Test Pattern & Animated Idle Studio
 ```bash
+# Animated color bars (sanity-check PipeWire without a phone)
 awb daemon --test-pattern
+
+# Custom BRB / disconnected image or animated GIF
+awb daemon --idle-image ~/Pictures/brb.gif --usb
+
+# Hot-swap or reset the idle image while the daemon is running
+awb idle-image ~/Pictures/brb.gif
+awb idle-image --clear
 ```
+*(Pro tip: open the **Idle Studio** tab in `awb-gui` to combine an animated GIF/image, solid or gradient background, and custom text overlay with a live preview, or drop a file at `~/.config/awb/idle.png` / `.gif` for automatic loading.)*
 Check `wpctl status` or `pw-cli ls Node | grep -i webcam`: you should see animated color bars vibing.
 
 ---

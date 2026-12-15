@@ -10,5 +10,6 @@ pub use frame::{
 };
 pub use messages::{
     AuthMsg, CameraFacing, CameraInfo, CapabilitiesMsg, ControlCommand, ControlRequest,
-    ControlResponse, FocusMode, HeartbeatMsg, HelloMsg, MirrorMode, Resolution, VideoConfigMsg,
+    ControlResponse, FocusMode, HeartbeatMsg, HelloMsg, IdleFit, IdleSceneConfig, MirrorMode,
+    Resolution, TextPosition, VideoConfigMsg,
 };

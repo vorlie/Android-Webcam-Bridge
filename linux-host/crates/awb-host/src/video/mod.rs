@@ -1,4 +1,5 @@
 pub mod decoder;
+pub mod idle;
 pub mod process;
 
 pub use awb_protocol::MirrorMode;

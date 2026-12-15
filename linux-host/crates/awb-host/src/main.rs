@@ -14,7 +14,7 @@ use serde_json::json;
 use tracing_subscriber::EnvFilter;
 
 use crate::daemon::{ensure_valid_port, run_daemon, DaemonConfig, InitialTarget};
-use crate::ipc::{rpc_call, ConnectParams, ControlParams, DaemonStatus};
+use crate::ipc::{rpc_call, ConnectParams, ControlParams, DaemonStatus, IdleImageParams};
 use crate::sink::v4l2::print_setup_instructions;
 use crate::sink::BackendKind;
 use crate::transport::usb::list_usb_devices;
@@ -56,12 +56,23 @@ enum Commands {
         /// Output an animated SMPTE test pattern instead of connecting to a phone
         #[arg(long)]
         test_pattern: bool,
+        /// Custom PNG/JPEG/WebP/BMP image to show when disconnected (defaults to ~/.config/awb/idle.* or color bars)
+        #[arg(long)]
+        idle_image: Option<PathBuf>,
         #[arg(long, default_value_t = 1280)]
         width: u32,
         #[arg(long, default_value_t = 720)]
         height: u32,
         #[arg(long, default_value_t = 30)]
         fps: u32,
+    },
+    /// Set or clear the idle/disconnected image on a running daemon
+    IdleImage {
+        /// Path to PNG/JPEG/WebP/BMP image
+        path: Option<PathBuf>,
+        /// Reset back to default SMPTE color bars
+        #[arg(long)]
+        clear: bool,
     },
     /// Discover USB (ADB) and Wi-Fi (mDNS) Android devices
     Devices {
@@ -179,6 +190,7 @@ async fn main() -> Result<()> {
             pin,
             auto_launch,
             test_pattern,
+            idle_image,
             width,
             height,
             fps,
@@ -205,8 +217,26 @@ async fn main() -> Result<()> {
                 initial_target,
                 pin,
                 auto_launch,
+                idle_image,
             })
             .await?;
+        }
+        Commands::IdleImage { path, clear } => {
+            let target_path = if clear {
+                None
+            } else {
+                let p = path.ok_or_else(|| {
+                    anyhow::anyhow!("provide an image path or pass --clear to reset to color bars")
+                })?;
+                let abs = std::fs::canonicalize(&p).unwrap_or(p);
+                Some(abs.to_string_lossy().into_owned())
+            };
+            rpc_call(
+                "set_idle_image",
+                serde_json::to_value(IdleImageParams { path: target_path })?,
+            )
+            .await?;
+            println!("Idle image updated.");
         }
         Commands::Devices { timeout_secs } => {
             let usb = list_usb_devices().unwrap_or_default();

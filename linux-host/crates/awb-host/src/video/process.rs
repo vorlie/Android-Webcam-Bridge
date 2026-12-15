@@ -1,3 +1,7 @@
+use std::path::Path;
+
+use anyhow::{bail, Context, Result};
+
 use super::{I420Frame, MirrorMode, Rotation};
 
 /// Flips and rotates an I420 frame so you don't show up sideways in Discord.
@@ -153,6 +157,66 @@ fn scale_plane_into(
             dst[dst_row + dx] = src[src_row + sx];
         }
     }
+}
+
+/// Loads a PNG/JPEG/WebP/BMP image from disk and converts it to a BT.601 studio-range I420 frame.
+pub fn load_image_as_i420(path: &Path) -> Result<I420Frame> {
+    let img = image::open(path)
+        .with_context(|| format!("failed to open idle image `{}`", path.display()))?
+        .to_rgb8();
+    let (w, h) = img.dimensions();
+    if w < 2 || h < 2 {
+        bail!("idle image `{}` must be at least 2x2 pixels", path.display());
+    }
+    Ok(rgb8_to_i420(img.as_raw(), w, h))
+}
+
+/// Converts packed RGB8 pixels (`width * height * 3`) into an even-dimensioned I420 frame.
+pub fn rgb8_to_i420(rgb: &[u8], width: u32, height: u32) -> I420Frame {
+    let w = (width & !1).max(2) as usize;
+    let h = (height & !1).max(2) as usize;
+    let stride = width as usize;
+    let mut frame = I420Frame::new(w as u32, h as u32);
+
+    for y in 0..h {
+        let row_off = y * w;
+        for x in 0..w {
+            let idx = (y * stride + x) * 3;
+            let r = rgb[idx] as i32;
+            let g = rgb[idx + 1] as i32;
+            let b = rgb[idx + 2] as i32;
+            let luma = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
+            frame.y[row_off + x] = luma.clamp(0, 255) as u8;
+        }
+    }
+
+    let cw = w / 2;
+    let ch = h / 2;
+    for cy in 0..ch {
+        let row_off = cy * cw;
+        for cx in 0..cw {
+            let mut r_sum = 0i32;
+            let mut g_sum = 0i32;
+            let mut b_sum = 0i32;
+            for dy in 0..2 {
+                for dx in 0..2 {
+                    let idx = ((cy * 2 + dy) * stride + (cx * 2 + dx)) * 3;
+                    r_sum += rgb[idx] as i32;
+                    g_sum += rgb[idx + 1] as i32;
+                    b_sum += rgb[idx + 2] as i32;
+                }
+            }
+            let r = r_sum / 4;
+            let g = g_sum / 4;
+            let b = b_sum / 4;
+            let u = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
+            let v = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
+            frame.u[row_off + cx] = u.clamp(0, 255) as u8;
+            frame.v[row_off + cx] = v.clamp(0, 255) as u8;
+        }
+    }
+
+    frame
 }
 
 /// Converts I420 to NV12 (PipeWire's favorite flavor of YUV).
@@ -321,5 +385,24 @@ mod tests {
         assert_eq!(pillar.y[0], 16); // left black bar
         assert_eq!(pillar.y[12], 200); // centered image
         assert_eq!(pillar.y[31], 16); // right black bar
+    }
+
+    #[test]
+    fn rgb_to_i420_conversion() {
+        // 2x2 solid white -> Y=235, U=128, V=128
+        let white = [255u8; 2 * 2 * 3];
+        let f_white = rgb8_to_i420(&white, 2, 2);
+        assert_eq!((f_white.width, f_white.height), (2, 2));
+        assert_eq!(f_white.y, vec![235; 4]);
+        assert_eq!(f_white.u, vec![128]);
+        assert_eq!(f_white.v, vec![128]);
+
+        // 3x3 odd dimensions truncate cleanly to 2x2 black -> Y=16, U=128, V=128
+        let black = [0u8; 3 * 3 * 3];
+        let f_black = rgb8_to_i420(&black, 3, 3);
+        assert_eq!((f_black.width, f_black.height), (2, 2));
+        assert_eq!(f_black.y, vec![16; 4]);
+        assert_eq!(f_black.u, vec![128]);
+        assert_eq!(f_black.v, vec![128]);
     }
 }

@@ -9,9 +9,11 @@ name = "awb"
 path = "src/main.rs"
 
 [dependencies]
+ab_glyph = "0.2"
 anyhow = "1"
 awb-protocol = { path = "../awb-protocol" }
 clap = { version = "4", features = ["derive"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "gif"] }
 libc = "0.2"
 mdns-sd = "0.13"
 openh264 = "0.9"

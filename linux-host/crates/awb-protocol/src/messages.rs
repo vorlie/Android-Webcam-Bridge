@@ -135,3 +135,55 @@ pub struct HeartbeatMsg {
     pub temp_c: Option<f32>,
     pub dropped_frames: u64,
 }
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum IdleFit {
+    #[default]
+    Contain,
+    Cover,
+    Center,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TextPosition {
+    Top,
+    Center,
+    #[default]
+    Bottom,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct IdleSceneConfig {
+    pub enabled: bool,
+    pub media_path: Option<String>,
+    pub fit: IdleFit,
+    pub media_scale: f32,
+    pub bg_color: [u8; 3],
+    pub bg_gradient_end: Option<[u8; 3]>,
+    pub text: String,
+    pub text_color: [u8; 3],
+    pub text_size: f32,
+    pub text_position: TextPosition,
+    pub show_when_paused: bool,
+}
+
+impl Default for IdleSceneConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            media_path: None,
+            fit: IdleFit::Contain,
+            media_scale: 1.0,
+            bg_color: [17, 17, 27],
+            bg_gradient_end: Some([30, 30, 46]),
+            text: String::new(),
+            text_color: [255, 255, 255],
+            text_size: 48.0,
+            text_position: TextPosition::Bottom,
+            show_when_paused: true,
+        }
+    }
+}

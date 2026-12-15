@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Android Webcam Bridge
+Comment=Control your Android phone webcam, PipeWire/v4l2loopback, and animated idle screen
+Exec=awb-gui
+Icon=camera-video
+Terminal=false
+Categories=AudioVideo;Video;Utility;
+Keywords=webcam;android;camera;pipewire;v4l2;

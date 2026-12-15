@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/awb-protocol",
     "crates/awb-host",
+    "crates/awb-gui",
 ]
 
 [workspace.package]
